@@ -85,6 +85,18 @@ reviews from the rebuttal phase on, through the view `author_visible_review`, an
 discussion. Comments are signed by role, and names go only to the chairs. The decision stays hidden
 until it is released.
 
+## Live demo
+
+**https://web-production-8fdba510.up.railway.app**, with the demo accounts above.
+
+It runs on Railway as two services: `web` is the `Dockerfile` in this folder, which builds the React app
+into the API and serves both, and `MySQL` is a MySQL 8 database. `web` reads two variables,
+`ConnectionStrings__Default` (pointing at the MySQL service over Railway's private network) and
+`Jwt__Key`. Uploaded PDFs go to a volume mounted at `/app/storage`.
+
+To redeploy after a change: `railway up --service web`. To reload the demo data, open a TCP proxy on
+the MySQL service and run `db/*.sql` against it in order, as `scripts/db-reset.ps1` does locally.
+
 ## Testing
 
 ```powershell

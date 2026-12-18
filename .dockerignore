@@ -1,0 +1,8 @@
+.git
+.mysql
+**/node_modules
+**/bin
+**/obj
+server/BeurIPS.Api/wwwroot
+server/BeurIPS.Api/storage
+*.md
