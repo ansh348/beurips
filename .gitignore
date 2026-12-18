@@ -1,0 +1,19 @@
+# local MySQL instance (scripts/db-local.ps1)
+.mysql/
+
+# .NET
+bin/
+obj/
+*.user
+
+# uploaded papers
+server/BeurIPS.Api/storage/
+
+# frontend
+node_modules/
+server/BeurIPS.Api/wwwroot/
+*.tsbuildinfo
+
+.vs/
+.idea/
+.DS_Store

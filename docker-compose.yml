@@ -1,0 +1,17 @@
+# Optional: MySQL 8 in Docker instead of scripts/db-local.ps1.
+# It listens on the same port (3307) and loads the schema, views, triggers and demo data on first start.
+#   docker compose up -d
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+      MYSQL_DATABASE: beurips
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci
+    ports:
+      - "3307:3306"
+    volumes:
+      - ./db:/docker-entrypoint-initdb.d:ro
+      - beurips-mysql:/var/lib/mysql
+volumes:
+  beurips-mysql:
