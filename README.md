@@ -111,7 +111,7 @@ node scripts/e2e.mjs        # the API must be running
 It takes a new conference through every phase over HTTP: registration, proposal and approval,
 committee invitations (the eligibility trigger), submission with a PDF, bidding, conflict detection,
 assignment, reviews, the rebuttal, discussion, quality ratings, meta-review, decision, release,
-camera-ready, the program and the track record. It runs **128 checks**, including the refusals: the
+camera-ready, the program and the track record. It runs **134 checks**, including the refusals: the
 CHECK constraints, the triggers, double-blind anonymity, deadlines and permissions, and who may read
 which note of a paper's forum in each phase. A second conference covers the decision rules, a chair with a
 paper of their own, camera-ready removal, parallel sessions, the reports and guest access. It creates its own
@@ -126,7 +126,7 @@ the query from Section 3 behind it (A2, B10, D3...), like the report's wireframe
 |---|---|
 | 2 Tables | `db/01_schema.sql` |
 | 4.1 Views: `reviewer_load`, `auto_conflict`, `author_visible_review`, `researcher_track_record` | `db/02_views.sql`, which adds `paper_score_summary`, `track_statistics`, `reviewer_workload` and `parallel_presentation` |
-| 4.2 Triggers: `assigns_check`, `review_update_avg`, `invites_check_eligibility`, `invites_join_committee` | `db/03_triggers.sql`, which adds `paper_decision_check` and `conference_drop_unfinished` |
+| 4.2 Triggers: `assigns_check`, `review_update_avg`, `invites_check_eligibility`, `invites_join_committee` | `db/03_triggers.sql`, which adds `paper_decision_check`, `conference_drop_unfinished` and `session_room_free` |
 | 4.3 Constraints | named CHECKs in `db/01_schema.sql`; their messages in `Infrastructure/Errors.cs` |
 | 3.1 REG-1…4, LOG-1…2 (registration, login) | `Endpoints/AccountEndpoints.cs` · `pages/Register.tsx`, `Login.tsx`, `Home.tsx` |
 | ADM-1, conference approval, X5–X7 publication verification | `Endpoints/AdminEndpoints.cs` · `pages/Admin.tsx` |
@@ -149,7 +149,8 @@ Server paths are under `server/BeurIPS.Api/`, page paths under `web/src/`.
   decision → camera_ready → program → completed`, one step at a time, when a chair advances it. Leaving
   setup needs an administrator's approval, at least one track and one review criterion; closing bidding
   runs C7 (the detected conflicts are saved); releasing the decisions needs every paper decided.
-- **Decisions are hidden** from authors (F1) until the conference reaches `camera_ready`.
+- **Decisions are hidden** from authors (F1) until the conference reaches `camera_ready`. The accepted-paper counts of
+  profiles and venues follow the same rule. From then on authors also read the meta-review, without the area chair's name.
 - **Decisions need every assigned review** (trigger `paper_decision_check`). A chair can wait, remove the reviewer
   who has not submitted, or add another one until the decisions are made. A late addition is due on the decision
   date, or after a week if that is later.
@@ -157,6 +158,7 @@ Server paths are under `server/BeurIPS.Api/`, page paths under `web/src/`.
   reviewers to it or decide on it.
 - **Camera-ready**: when the chair publishes the program, accepted papers without a camera-ready version are removed
   (trigger `conference_drop_unfinished`). The console says how many are missing before the chair confirms.
+- **Rooms**: trigger `session_room_free` refuses a session that overlaps another one in the same room, in any conference.
 - **Parallel sessions**: the schema does not record who presents, so the warning covers every author of both papers.
 - **Anonymous labels** (A, B, C...) take the next free letter, so a reviewer who is removed and assigned
   again gets a new one rather than reusing another reviewer's.

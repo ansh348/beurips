@@ -61,10 +61,12 @@ public static class ConferenceEndpoints
             dates_to,
         }));
 
-        // Every approved conference (for the program and the archive)
+        // Every approved conference (for the program and the archive); accepted papers count once released
         api.MapGet("/conferences", (Db db) => db.Query("""
             SELECT c.conf_id, c.acronym, c.year, c.name, c.location, c.start_date, c.end_date, c.phase,
-                   (SELECT COUNT(*) FROM paper p WHERE p.conf_id = c.conf_id AND p.status = 'accepted') AS accepted_papers
+                   (SELECT COUNT(*) FROM paper p
+                     WHERE p.conf_id = c.conf_id AND p.status = 'accepted'
+                       AND c.phase IN ('camera_ready', 'program', 'completed')) AS accepted_papers
             FROM conference c
             WHERE c.approval_decision = 'approved'
             ORDER BY c.start_date DESC
@@ -468,14 +470,7 @@ public static class ConferenceEndpoints
             var room = new { building_code = b.ReqStr("building_code"), room_no = b.ReqStr("room_no") };
 
             await using var s = await db.Begin();
-            var clash = await s.One("""
-                SELECT s.title, c.acronym, c.year
-                FROM session s JOIN conference c ON c.conf_id = s.conf_id
-                WHERE s.building_code = @building_code AND s.room_no = @room_no AND s.session_date = @date
-                  AND s.start_time < @end AND @start < s.end_time
-                """, new { room.building_code, room.room_no, date, start, end });
-            if (clash is not null)
-                throw ApiError.Conflict($"The room is already booked then for \"{clash.Str("title")}\" ({clash.Str("acronym")} {clash.Int("year")}).");
+            // Trigger session_room_free refuses a room that is already booked at that time.
             var id = await s.Insert("""
                 INSERT INTO session (conf_id, building_code, room_no, chair_id, title, session_type, session_date, start_time, end_time)
                 VALUES (@conf_id, @building_code, @room_no, @chair_id, @title, @session_type, @date, @start, @end)

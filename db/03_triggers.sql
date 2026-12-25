@@ -136,4 +136,34 @@ BEGIN
     END IF;
 END //
 
+-- 4.2.7 A room cannot host two sessions that overlap in time, in any conference (2(e)).
+-- The room's row is locked first, so two chairs who book it at the same moment wait for each other.
+CREATE TRIGGER session_room_free
+BEFORE INSERT ON session
+FOR EACH ROW
+BEGIN
+    DECLARE v_capacity INT;
+    DECLARE v_clash, v_message VARCHAR(128);
+    SELECT capacity INTO v_capacity
+      FROM room
+     WHERE building_code = NEW.building_code AND room_no = NEW.room_no
+       FOR UPDATE;
+    SELECT CONCAT('"', LEFT(s.title, 60), '" (', c.acronym, ' ', c.year, ')')
+      INTO v_clash
+      FROM session s
+      JOIN conference c ON c.conf_id = s.conf_id
+     WHERE s.building_code = NEW.building_code
+       AND s.room_no = NEW.room_no
+       AND s.session_date = NEW.session_date
+       AND s.start_time < NEW.end_time
+       AND NEW.start_time < s.end_time
+     LIMIT 1
+       FOR SHARE;
+    IF v_clash IS NOT NULL THEN
+        SET v_message = CONCAT('The room is already booked then for ', v_clash);
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = v_message;
+    END IF;
+END //
+
 DELIMITER ;

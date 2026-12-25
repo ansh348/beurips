@@ -199,7 +199,8 @@ function buildNotes(d: Row): Note[] {
   })
   if (d.meta_review) notes.push({
     id: 'meta-review', kind: 'meta_review', title: `Meta Review of Submission${p.paper_id} by Area Chair`, signature: 'Area Chair',
-    identity: d.meta_review.area_chair, date: d.meta_review.submitted_at, readers: ['Program Chairs', 'Area Chairs'],
+    identity: d.meta_review.area_chair ?? undefined, date: d.meta_review.submitted_at,
+    readers: ['camera_ready', 'program', 'completed'].includes(d.conference.phase) ? ['Program Chairs', 'Area Chairs', 'Authors'] : ['Program Chairs', 'Area Chairs'],
     fields: [['Metareview', d.meta_review.justification], ['Recommendation', RECOMMENDATIONS.find(x => x[0] === d.meta_review.recommendation)?.[1]]],
     replyto: null, row: d.meta_review,
   })
@@ -496,7 +497,7 @@ function MetaReviewEditor({ d, onCancel, onDone }: { d: Row; onCancel: () => voi
   const [text, setText] = useState(d.meta_review?.justification ?? '')
   const { busy, run } = useAction()
   return (
-    <EditorFrame title={`Submission${d.paper.paper_id} Meta Review by Area Chair`} readers="Program Chairs, Area Chairs" busy={busy} onCancel={onCancel}
+    <EditorFrame title={`Submission${d.paper.paper_id} Meta Review by Area Chair`} readers="Program Chairs, Area Chairs; the authors when the decisions are released" busy={busy} onCancel={onCancel}
       onSubmit={async e => {
         e.preventDefault()
         if (await run(() => api.put(`/papers/${d.paper.paper_id}/meta-review`, { recommendation: rec, justification: text }), 'The meta review was saved.')) onDone()
