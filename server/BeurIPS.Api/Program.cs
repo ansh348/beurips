@@ -84,4 +84,6 @@ ForumEndpoints.Map(secured);
 api.MapFallback(() => Results.Json(new { error = "Unknown API route." }, statusCode: 404));
 app.MapFallbackToFile("index.html");
 
+await DbUpdate.AddMissing(app.Services.GetRequiredService<Db>(), app.Logger);
+
 app.Run();

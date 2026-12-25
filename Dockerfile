@@ -14,6 +14,7 @@ WORKDIR /src/server/BeurIPS.Api
 COPY server/BeurIPS.Api/BeurIPS.Api.csproj ./
 RUN dotnet restore
 COPY server/BeurIPS.Api/ ./
+COPY db/ /src/db/
 COPY --from=web /src/server/BeurIPS.Api/wwwroot ./wwwroot
 RUN dotnet publish -c Release -o /out --no-restore
 

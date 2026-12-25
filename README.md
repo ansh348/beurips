@@ -97,7 +97,8 @@ into the API and serves both, and `MySQL` is a MySQL 8 database. `web` reads two
 `ConnectionStrings__Default` (pointing at the MySQL service over Railway's private network) and
 `Jwt__Key`. Uploaded PDFs go to a volume mounted at `/app/storage`.
 
-To redeploy after a change: `railway up --service web`. If `db/02_views.sql` or `db/03_triggers.sql` changed, run
+To redeploy after a change: `railway up --service web`. The API adds new views and triggers to the
+database when it starts (`Infrastructure/DbUpdate.cs`). If an existing one changed, run
 `scripts/db-upgrade.ps1` against the MySQL service first. To reload the demo data, open a TCP proxy on
 the MySQL service and run `db/*.sql` against it in order, as `scripts/db-reset.ps1` does locally.
 
