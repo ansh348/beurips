@@ -305,7 +305,11 @@ async function main() {
   ok(/decision/i.test(await chair.fail('POST', `/conferences/${cid}/advance`)), 'decisions cannot be released while a paper is undecided')
   await chair.post(`/papers/${pid}/decision`, { decision: 'accept', presentation_type: 'oral' })
   ok((await author.get(`/papers/${pid}`)).paper.status === 'under review', 'F1 the decision stays hidden from the author until it is released')
+  const venueCount = async () => (await author.get('/conferences')).find(c => c.conf_id === cid).accepted_papers
+  ok((await author.get(`/researchers/${author.id}`)).record.accepted_papers === 0 && await venueCount() === 0,
+    'the accepted-paper counts of the profile and the venue list do not reveal the decision before it is released')
   const hidden = await author.get(`/papers/${pid}/forum`)
+  ok(hidden.meta_review === null, 'FR7 before the release the author does not see the meta-review')
   ok(hidden.paper.status === 'submitted' && hidden.decision === null && hidden.paper.presentation_type === null,
     'forum: before the release the author sees neither the decision nor the presentation type')
   ok((await author.get(`/search?term=${encodeURIComponent('Testing Databases')}`)).papers.find(p => p.paper_id === pid).presentation_type === null,
@@ -315,8 +319,12 @@ async function main() {
   await chair.post(`/conferences/${cid}/advance`)
   const released = await author.get(`/papers/${pid}`)
   ok(released.paper.status === 'accepted' && released.decision.presentation_type === 'oral', 'after release the author sees: accepted, oral')
+  const releasedForum = await author.get(`/papers/${pid}/forum`)
+  ok(releasedForum.meta_review.recommendation === 'accept_oral' && !JSON.stringify(releasedForum).includes(ac.name),
+    'FR7 after the release the author reads the meta-review, without the area chair\'s name')
+  ok((await author.get(`/researchers/${author.id}`)).record.accepted_papers === 1 && await venueCount() === 1, 'and the counts include the paper')
   const publicForum = await other.get(`/papers/${pid}/forum`)
-  ok(publicForum.paper.status === 'accepted' && publicForum.paper.authors.length === 2 && publicForum.reviews.length === 0 && publicForum.viewer.can_read_file,
+  ok(publicForum.paper.status === 'accepted' && publicForum.paper.authors.length === 2 && publicForum.reviews.length === 0 && publicForum.meta_review === null && publicForum.viewer.can_read_file,
     'forum: once released, anyone reads the accepted paper with its authors, but not its reviews')
   ok((await other.get(`/conferences/${cid}/accepted`)).some(p => p.paper_id === pid && p.presentation_type === 'oral'), 'the venue lists the paper under Accept (Oral)')
   ok((await other.get(`/search?term=${encodeURIComponent('Testing Databases')}`)).papers.some(p => p.paper_id === pid), 'search: anyone finds the accepted paper')
@@ -328,7 +336,13 @@ async function main() {
   const session = { title: 'Oral Session 1', session_type: 'oral', session_date: day(VENUE_DAY), start_time: '10:00', end_time: '11:30', building_code: 'EB', room_no: '204', chair_id: ac.id }
   const { session_id: sid } = await chair.post(`/conferences/${cid}/sessions`, session)
   ok(/already booked/i.test(await chair.fail('POST', `/conferences/${cid}/sessions`, { ...session, title: 'Clash', start_time: '11:00', end_time: '12:00' })),
-    'a room cannot hold two overlapping sessions')
+    'trigger session_room_free: a room cannot hold two overlapping sessions')
+  const race = await Promise.all(['Race A', 'Race B'].map(title => call('POST', `/conferences/${cid}/sessions`, chair.token, { ...session, title, start_time: '15:00', end_time: '16:00' })))
+  ok(race.map(r => r.status).sort().join() === '200,400', 'two bookings of the same room at the same moment: only one succeeds')
+  await chair.del(`/conferences/${cid}/sessions/${race.find(r => r.status === 200).data.session_id}`)
+  const next = await chair.post(`/conferences/${cid}/sessions`, { ...session, title: 'Next', start_time: '11:30', end_time: '12:00' })
+  await chair.del(`/conferences/${cid}/sessions/${next.session_id}`)
+  ok(true, 'a session may start when the previous one in the room ends')
   ok(/conference days/i.test(await chair.fail('POST', `/conferences/${cid}/sessions`, { ...session, session_date: day(VENUE_DAY + 100) })), 'sessions must be on a conference day')
   await chair.put(`/papers/${pid}/session`, { session_id: sid })
   await chair.post(`/conferences/${cid}/advance`)

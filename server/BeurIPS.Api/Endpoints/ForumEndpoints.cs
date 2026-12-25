@@ -185,12 +185,15 @@ public static class ForumEndpoints
                 """, new { paper_id = paperId, uid, staff });
         }
 
-        var meta = staff
+        // Meta-review: the chairs and the area chair; the authors once the decisions are released (FR7),
+        // without the area chair's name
+        var meta = staff || (isAuthor && released)
             ? await db.One("""
-                SELECT mr.recommendation, mr.justification, mr.submitted_at, CONCAT(u.first_name, ' ', u.last_name) AS area_chair
+                SELECT mr.recommendation, mr.justification, mr.submitted_at,
+                       CASE WHEN @staff THEN CONCAT(u.first_name, ' ', u.last_name) END AS area_chair
                 FROM meta_review mr JOIN oversees o ON o.paper_id = mr.paper_id JOIN users u ON u.user_id = o.area_chair_id
                 WHERE mr.paper_id = @paper_id
-                """, new { paper_id = paperId })
+                """, new { paper_id = paperId, staff })
             : null;
 
         object? decision = null;

@@ -51,7 +51,8 @@ JOIN conference c ON c.conf_id = p.conf_id
 WHERE r.status = 'submitted'
   AND c.phase IN ('rebuttal', 'discussion', 'decision', 'camera_ready', 'program', 'completed');
 
--- 4.1.4 The derived track-record attributes of Researcher.
+-- 4.1.4 The derived track-record attributes of Researcher. An accepted paper counts once the
+-- decisions are released, so the number does not give a decision away early.
 CREATE VIEW researcher_track_record AS
 SELECT r.user_id AS researcher_id,
        u.first_name,
@@ -63,9 +64,11 @@ SELECT r.user_id AS researcher_id,
            AND pr.verified_at IS NOT NULL) AS verified_pubs,
        (SELECT COUNT(*)
           FROM writes w
-          JOIN paper p ON p.paper_id = w.paper_id
+          JOIN paper p      ON p.paper_id = w.paper_id
+          JOIN conference c ON c.conf_id = p.conf_id
          WHERE w.author_id = r.user_id
-           AND p.status = 'accepted') AS accepted_papers,
+           AND p.status = 'accepted'
+           AND c.phase IN ('camera_ready', 'program', 'completed')) AS accepted_papers,
        (SELECT COUNT(*)
           FROM review rv
          WHERE rv.reviewer_id = r.user_id
