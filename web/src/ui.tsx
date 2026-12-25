@@ -33,7 +33,7 @@ export function Loaded<T>({ state, children }: { state: { data?: T; error?: stri
 
 // Toasts and actions ----------------------------------------------------------------
 
-type Toast = { id: number; text: string; kind: 'ok' | 'error' }
+type Toast = { id: number; text: string; kind: 'ok' | 'error' | 'warn' }
 let toasts: Toast[] = []
 const listeners = new Set<() => void>()
 const emit = () => listeners.forEach(l => l())
@@ -41,7 +41,7 @@ export function toast(text: string, kind: Toast['kind'] = 'ok') {
   const id = Date.now() + Math.random()
   toasts = [...toasts, { id, text, kind }]
   emit()
-  setTimeout(() => { toasts = toasts.filter(t => t.id !== id); emit() }, kind === 'error' ? 6500 : 3200)
+  setTimeout(() => { toasts = toasts.filter(t => t.id !== id); emit() }, kind === 'ok' ? 3200 : 6500)
 }
 export function Toasts() {
   const list = useSyncExternalStore(cb => { listeners.add(cb); return () => listeners.delete(cb) }, () => toasts)
@@ -254,10 +254,11 @@ export const profileLink = (userId: number | string) => `/profile?id=${userId}`
 export const venueName = (c: { acronym?: unknown; year?: unknown }) => `${c.acronym} ${c.year} Conference`
 
 /** The venue line of a submission, as OpenReview writes it. */
-export function venueLabel(c: { acronym?: unknown; year?: unknown }, status: string, type?: string | null) {
+export function venueLabel(c: { acronym?: unknown; year?: unknown }, status: string, type?: string | null, missedCameraReady = false) {
   const v = `${c.acronym} ${c.year}`
   if (status === 'accepted') return `${v} ${type ? cap(type) : 'Accept'}`
   if (status === 'withdrawn') return `${v} Withdrawn Submission`
+  if (status === 'removed' && missedCameraReady) return `${v} (removed: no camera-ready version)`
   if (status === 'removed') return `${v} Desk Rejected Submission`
   if (status === 'rejected') return `Submitted to ${v} (rejected)`
   return `Submitted to ${v}`

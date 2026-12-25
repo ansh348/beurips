@@ -94,4 +94,46 @@ BEGIN
     END IF;
 END //
 
+-- 4.2.5 A decision needs every assigned review, and nobody decides on their own paper (2(c)).
+CREATE TRIGGER paper_decision_check
+BEFORE UPDATE ON paper
+FOR EACH ROW
+BEGIN
+    DECLARE v_assigned, v_completed INT;
+    IF NEW.decision IS NOT NULL
+       AND NOT (NEW.decision <=> OLD.decision AND NEW.decided_by <=> OLD.decided_by) THEN
+        IF EXISTS (SELECT 1 FROM writes
+                    WHERE paper_id = NEW.paper_id AND author_id = NEW.decided_by) THEN
+            SIGNAL SQLSTATE '45000'
+                SET MESSAGE_TEXT = 'A chair cannot decide on their own paper; another program chair has to';
+        END IF;
+        SELECT COUNT(*), COUNT(r.review_id)
+          INTO v_assigned, v_completed
+          FROM assigns a
+          LEFT JOIN review r ON r.reviewer_id = a.reviewer_id
+                            AND r.paper_id = a.paper_id
+                            AND r.status = 'submitted'
+         WHERE a.paper_id = NEW.paper_id;
+        IF v_completed = 0 OR v_completed < v_assigned THEN
+            SIGNAL SQLSTATE '45000'
+                SET MESSAGE_TEXT = 'A decision needs every assigned review: wait for the missing reviews or remove those reviewers';
+        END IF;
+    END IF;
+END //
+
+-- 4.2.6 When a conference leaves the camera-ready phase, accepted papers without a
+-- camera-ready version are removed from the program (2(d)).
+CREATE TRIGGER conference_drop_unfinished
+AFTER UPDATE ON conference
+FOR EACH ROW
+BEGIN
+    IF OLD.phase = 'camera_ready' AND NEW.phase = 'program' THEN
+        UPDATE paper
+           SET status = 'removed', session_id = NULL, slot_order = NULL
+         WHERE conf_id = NEW.conf_id
+           AND status = 'accepted'
+           AND paper_id NOT IN (SELECT paper_id FROM paper_version WHERE version_type = 'camera_ready');
+    END IF;
+END //
+
 DELIMITER ;

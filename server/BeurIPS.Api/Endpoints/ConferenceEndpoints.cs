@@ -325,7 +325,7 @@ public static class ConferenceEndpoints
             var next = Phases.Next(phase) ?? throw ApiError.BadRequest("The conference is already completed.");
 
             await using var s = await db.Begin();
-            var detected = 0;
+            int detected = 0, removed = 0;
             switch (phase)
             {
                 case "setup":
@@ -357,19 +357,24 @@ public static class ConferenceEndpoints
                     if (undecided > 0)
                         throw ApiError.BadRequest($"{undecided} paper(s) still have no decision. Decide every paper before releasing the decisions.");
                     break;
+                case "camera_ready":
+                    // trigger conference_drop_unfinished removes them when the phase changes below
+                    removed = Convert.ToInt32(await s.Scalar(MissingCameraReady, new { conf_id = confId }));
+                    break;
             }
             await s.Exec("UPDATE conference SET phase = @next WHERE conf_id = @conf_id AND phase = @phase",
                 new { next, conf_id = confId, phase });
             await s.Commit();
-            return new { phase = next, detected_conflicts = detected };
+            return new { phase = next, detected_conflicts = detected, removed_papers = removed };
         });
 
         // Chair overview -------------------------------------------------------------------
         api.MapGet("/conferences/{confId:int}/overview", async (int confId, ClaimsPrincipal user, Db db, Access access) =>
         {
             await access.RequireChair(user.Uid(), confId);
-            return await db.One("""
+            return await db.One($"""
                 SELECT
+                  ({MissingCameraReady}) AS missing_camera_ready,
                   (SELECT COUNT(*) FROM paper WHERE conf_id = @conf_id) AS papers,
                   (SELECT COUNT(*) FROM paper WHERE conf_id = @conf_id AND status = 'submitted') AS active_papers,
                   (SELECT COUNT(*) FROM paper WHERE conf_id = @conf_id AND status = 'withdrawn') AS withdrawn_papers,
@@ -391,34 +396,52 @@ public static class ConferenceEndpoints
         // All papers of a conference for the chairs: scores, reviews, meta-reviews, decisions
         api.MapGet("/conferences/{confId:int}/papers", async (int confId, ClaimsPrincipal user, Db db, Access access) =>
         {
-            await access.RequireChair(user.Uid(), confId);
-            return await db.Query("""
+            var uid = user.Uid();
+            await access.RequireChair(uid, confId);
+            var released = Phases.DecisionsReleased((await access.Conference(confId)).Str("phase"));
+            var papers = await db.Query("""
                 SELECT p.paper_id, p.title, p.track_no, t.name AS track, p.status, p.avg_score,
+                       ps.lowest, ps.highest, ps.score_gap,
+                       EXISTS (SELECT 1 FROM writes w WHERE w.paper_id = p.paper_id AND w.author_id = @uid) AS own_paper,
+                       EXISTS (SELECT 1 FROM paper_version v
+                                WHERE v.paper_id = p.paper_id AND v.version_type = 'camera_ready') AS has_camera_ready,
                        p.decision, p.presentation_type, p.session_id, p.slot_order,
                        (SELECT GROUP_CONCAT(CONCAT(u.first_name, ' ', u.last_name) ORDER BY w.author_order SEPARATOR ', ')
                           FROM writes w JOIN users u ON u.user_id = w.author_id WHERE w.paper_id = p.paper_id) AS authors,
-                       (SELECT COUNT(*) FROM assigns a WHERE a.paper_id = p.paper_id) AS assigned,
-                       (SELECT COUNT(*) FROM review r WHERE r.paper_id = p.paper_id AND r.status = 'submitted') AS reviews_submitted,
+                       ps.assigned, ps.completed AS reviews_submitted,
                        c.min_reviewers_per_paper AS required,
                        CONCAT(acu.first_name, ' ', acu.last_name) AS area_chair,
                        mr.recommendation
                 FROM paper p
                 JOIN conference c  ON c.conf_id = p.conf_id
                 JOIN track t       ON t.conf_id = p.conf_id AND t.track_no = p.track_no
+                JOIN paper_score_summary ps ON ps.paper_id = p.paper_id
                 LEFT JOIN oversees o    ON o.paper_id = p.paper_id
                 LEFT JOIN users acu     ON acu.user_id = o.area_chair_id
                 LEFT JOIN meta_review mr ON mr.paper_id = p.paper_id
                 WHERE p.conf_id = @conf_id
                 ORDER BY FIELD(p.status, 'submitted', 'accepted', 'rejected', 'withdrawn', 'removed'),
                          p.avg_score IS NULL, p.avg_score DESC, p.paper_id
-                """, new { conf_id = confId });
+                """, new { conf_id = confId, uid });
+            // chairs learn about their own papers when every author does
+            foreach (var own in papers.Where(r => r.Bool("own_paper")))
+            {
+                foreach (var k in new[] { "avg_score", "lowest", "highest", "score_gap", "assigned", "reviews_submitted", "area_chair", "recommendation" })
+                    own[k] = null;
+                if (released) continue;
+                foreach (var k in new[] { "decision", "presentation_type", "session_id", "slot_order" }) own[k] = null;
+                if (own.Str("status") is "accepted" or "rejected") own["status"] = "submitted";
+            }
+            return papers;
         });
 
         // Program sessions (Section 2.4) ------------------------------------------------------
         api.MapGet("/conferences/{confId:int}/program", async (int confId, ClaimsPrincipal user, Db db, Access access) =>
         {
             var conf = await access.Conference(confId);
-            var isChair = await access.IsChair(user.Uid(), confId);
+            var uid = user.Uid();
+            var isChair = await access.IsChair(uid, confId);
+            var hideOwn = !Phases.DecisionsReleased(conf.Str("phase"));
             if (!Phases.AtLeast(conf.Str("phase"), "program") && !isChair)
                 throw ApiError.NotFound("The program of this conference has not been published yet.");
             return new
@@ -426,7 +449,8 @@ public static class ConferenceEndpoints
                 conference = new { conf_id = confId, acronym = conf.Str("acronym"), year = conf.Int("year"), name = conf.Str("name"),
                                     location = conf.Str("location"), start_date = conf["start_date"], end_date = conf["end_date"],
                                     phase = conf.Str("phase") },
-                sessions = await Sessions(db, confId),
+                sessions = await Sessions(db, confId, hideOwn ? uid : null),
+                warnings = isChair ? await ParallelWarnings(db, confId, null, hideOwn ? uid : null) : [],
             };
         });
 
@@ -479,7 +503,7 @@ public static class ConferenceEndpoints
         // Place an accepted paper in a session (PresentedIn), or take it out with session_id = null
         api.MapPut("/papers/{paperId:int}/session", async (int paperId, JsonElement b, ClaimsPrincipal user, Db db, Access access) =>
         {
-            var paper = await access.ChairPaper(user.Uid(), paperId);
+            var paper = await access.ChairPaper(user.Uid(), paperId, ownAllowed: true);
             var sessionId = b.Int("session_id");
             await using var s = await db.Begin();
             if (sessionId is null)
@@ -491,17 +515,43 @@ public static class ConferenceEndpoints
                 if (!await s.Exists("SELECT 1 FROM session WHERE session_id = @sid AND conf_id = @conf_id",
                         new { sid = sessionId, conf_id = paper.Int("conf_id") }))
                     throw ApiError.BadRequest("That session belongs to another conference.");
+                if (DateTime.Now > Convert.ToDateTime(paper["camera_ready_deadline"])
+                    && !await s.Exists("SELECT 1 FROM paper_version WHERE paper_id = @paper_id AND version_type = 'camera_ready'", new { paper_id = paperId }))
+                    throw ApiError.BadRequest("The camera-ready deadline has passed and this paper has no camera-ready version, so it cannot be in the program.");
                 var slot = b.Int("slot_order") ?? Convert.ToInt32(await s.Scalar(
                     "SELECT COALESCE(MAX(slot_order), 0) + 1 FROM paper WHERE session_id = @sid", new { sid = sessionId }));
                 await s.Exec("UPDATE paper SET session_id = @sid, slot_order = @slot WHERE paper_id = @paper_id",
                     new { sid = sessionId, slot, paper_id = paperId });
             }
             await s.Commit();
-            return new { ok = true };
+            // the paper is placed; the chair is warned if one of its authors is now in two places at once
+            return new { ok = true, warnings = await ParallelWarnings(db, paper.Int("conf_id"), paperId, null) };
         });
     }
 
-    private static async Task<List<object>> Sessions(Db db, int confId)
+    private const string MissingCameraReady = """
+        SELECT COUNT(*) FROM paper p
+        WHERE p.conf_id = @conf_id AND p.status = 'accepted'
+          AND NOT EXISTS (SELECT 1 FROM paper_version v WHERE v.paper_id = p.paper_id AND v.version_type = 'camera_ready')
+        """;
+
+    /// <summary>Authors with papers in two parallel sessions (view parallel_presentation), as sentences.</summary>
+    private static async Task<List<string>> ParallelWarnings(Db db, int confId, int? paperId, int? hideOwnOf) =>
+        (await db.Query("""
+            SELECT CONCAT(u.first_name, ' ', u.last_name) AS author, pp.paper_1, pp.paper_2, s1.title AS session_1, s2.title AS session_2
+            FROM parallel_presentation pp
+            JOIN users u    ON u.user_id = pp.author_id
+            JOIN session s1 ON s1.session_id = pp.session_1
+            JOIN session s2 ON s2.session_id = pp.session_2
+            WHERE pp.conf_id = @conf_id
+              AND (@paper_id IS NULL OR @paper_id IN (pp.paper_1, pp.paper_2))
+              AND (@hide IS NULL OR NOT EXISTS (SELECT 1 FROM writes w WHERE w.author_id = @hide AND w.paper_id IN (pp.paper_1, pp.paper_2)))
+            ORDER BY pp.paper_1, pp.paper_2, author
+            """, new { conf_id = confId, paper_id = paperId, hide = hideOwnOf }))
+        .Select(r => $"{r.Str("author")} has papers in two parallel sessions: #{r.Int("paper_1")} in \"{r.Str("session_1")}\" and #{r.Int("paper_2")} in \"{r.Str("session_2")}\".")
+        .ToList();
+
+    public static async Task<List<object>> Sessions(Db db, int confId, int? hideOwnOf = null)
     {
         var sessions = await db.Query("""
             SELECT s.session_id, s.title, s.session_type, s.session_date, s.start_time, s.end_time,
@@ -521,8 +571,9 @@ public static class ConferenceEndpoints
                       FROM writes w JOIN users u ON u.user_id = w.author_id WHERE w.paper_id = p.paper_id) AS authors
             FROM paper p
             WHERE p.conf_id = @conf_id AND p.session_id IS NOT NULL
+              AND (@hide IS NULL OR p.paper_id NOT IN (SELECT paper_id FROM writes WHERE author_id = @hide))
             ORDER BY p.session_id, p.slot_order
-            """, new { conf_id = confId });
+            """, new { conf_id = confId, hide = hideOwnOf });
         return sessions.Select(s => (object)new Dictionary<string, object?>(s)
         {
             ["papers"] = papers.Where(p => p.Int("session_id") == s.Int("session_id")).ToList(),

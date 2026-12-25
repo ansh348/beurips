@@ -144,8 +144,9 @@ public static class ReviewEndpoints
                 JOIN track t      ON t.conf_id = p.conf_id AND t.track_no = p.track_no
                 WHERE p.conf_id = @conf_id
                   AND p.status = 'submitted'
+                  AND p.paper_id NOT IN (SELECT paper_id FROM writes WHERE author_id = @uid)   -- not the chair's own papers
                 ORDER BY assigned, p.paper_id
-                """, new { conf_id = confId });
+                """, new { conf_id = confId, uid = user.Uid() });
         });
 
         // D2  Suggested reviewers for one paper
@@ -176,8 +177,9 @@ public static class ReviewEndpoints
             var papers = await db.Query("""
                 SELECT p.paper_id, (SELECT COUNT(*) FROM assigns a WHERE a.paper_id = p.paper_id) AS assigned
                 FROM paper p WHERE p.conf_id = @conf_id AND p.status = 'submitted'
+                  AND p.paper_id NOT IN (SELECT paper_id FROM writes WHERE author_id = @uid)
                 ORDER BY assigned, p.paper_id
-                """, new { conf_id = confId });
+                """, new { conf_id = confId, uid });
             var required = conf.Int("min_reviewers_per_paper");
             int made = 0, stillShort = 0;
             foreach (var p in papers)
@@ -339,7 +341,7 @@ public static class ReviewEndpoints
                 },
                 criteria,
                 review,
-                is_open = await ReviewIsOpen(db, paperId),
+                is_open = await ReviewIsOpen(db, uid, paperId),
                 can_edit_submitted = Phases.Between(info.Str("phase"), "reviewing", "discussion"),
             };
         });
@@ -370,16 +372,17 @@ public static class ReviewEndpoints
                 new { uid, paper_id = paperId });
             var alreadySubmitted = existing?.Str("status") == "submitted";
 
-            // E4  CHECK: the review deadline has not passed (no row = closed).
+            // E4  CHECK: the review deadline has not passed (no row = closed). A reviewer added after the
+            // reviewing phase has their own due date.
             // A submitted review may still be revised until the discussion ends (for example after the rebuttal).
             if (alreadySubmitted)
             {
                 if (!Phases.Between(info.Str("phase"), "reviewing", "discussion"))
                     throw ApiError.BadRequest("Submitted reviews can be revised only until the discussion phase ends.");
             }
-            else if (!await ReviewIsOpen(db, paperId))
+            else if (!await ReviewIsOpen(db, uid, paperId))
             {
-                throw ApiError.BadRequest("Reviewing is closed: the conference is not in the reviewing phase or the review deadline has passed.");
+                throw ApiError.BadRequest("Reviewing is closed: the due date of your review has passed, or the conference is not taking reviews.");
             }
 
             int reviewId;
@@ -614,6 +617,7 @@ public static class ReviewEndpoints
             var uid = user.Uid();
             var paper = await access.ChairPaper(uid, paperId);
             if (paper.Str("phase") != "decision") throw ApiError.BadRequest("Decisions are made during the decision phase.");
+            // Trigger paper_decision_check refuses the decision while reviews are missing.
             if (paper.Str("status") is not ("submitted" or "accepted" or "rejected"))
                 throw ApiError.BadRequest($"A {paper.Str("status")} paper cannot get a decision.");
             var decision = b.Str("decision").OneOf("decision", "accept", "reject");
@@ -645,6 +649,7 @@ public static class ReviewEndpoints
     private static async Task<(Row Paper, string Role)> DiscussionRole(Access access, int uid, int paperId)
     {
         var paper = await access.Paper(paperId);
+        if (await access.IsAuthor(uid, paperId)) throw ApiError.Forbidden("Authors cannot see the discussion of their paper.");
         if (await access.IsChair(uid, paper.Int("conf_id"))) return (paper, "chair");
         if (await access.IsPaperAreaChair(uid, paperId)) return (paper, "area_chair");
         if (await access.IsAssigned(uid, paperId)) return (paper, "reviewer");
@@ -653,20 +658,25 @@ public static class ReviewEndpoints
 
     private static void RequireAssignable(Row paper)
     {
-        if (!Phases.Between(paper.Str("phase"), "bidding", "discussion"))
-            throw ApiError.BadRequest("Reviewers are assigned from the bidding phase until the discussion ends.");
+        if (!Phases.Between(paper.Str("phase"), "bidding", "decision"))
+            throw ApiError.BadRequest("Reviewers are assigned from the bidding phase until the decisions are made.");
         if (paper.Str("status") != "submitted")
             throw ApiError.BadRequest($"This paper is {paper.Str("status")}; reviewers are only assigned to submitted papers.");
     }
 
-    private static Task<bool> ReviewIsOpen(Db db, int paperId) => db.Exists("""
+    /// <summary>A review can be written until the review deadline or, for a reviewer who was added later,
+    /// until the due date of that assignment.</summary>
+    public static Task<bool> ReviewIsOpen(Db db, int uid, int paperId) => db.Exists("""
         SELECT 1 AS is_open
-        FROM paper p
+        FROM assigns a
+        JOIN paper p      ON p.paper_id = a.paper_id
         JOIN conference c ON c.conf_id = p.conf_id
-        WHERE p.paper_id = @paper_id
-          AND c.phase = 'reviewing'
-          AND NOW() <= c.review_deadline
-        """, new { paper_id = paperId });
+        WHERE a.paper_id = @paper_id
+          AND a.reviewer_id = @uid
+          AND p.status = 'submitted'
+          AND (   (c.phase = 'reviewing' AND NOW() <= c.review_deadline)
+               OR (c.phase IN ('reviewing', 'rebuttal', 'discussion', 'decision') AND NOW() <= a.due_date))
+        """, new { uid, paper_id = paperId });
 
     // D2  Suggested reviewers for one paper. Authors, conflicted reviewers, reviewers already
     // assigned and reviewers at their limit are left out. Order: eager/willing bidders first,
@@ -701,10 +711,13 @@ public static class ReviewEndpoints
         """, new { paper_id = paperId });
 
     // D3  Assign a reviewer. The next free letter becomes the anonymous label (A, B, C, ...)
-    // and the due date is the review deadline. Trigger assigns_check rejects conflicted or overloaded reviewers.
+    // and the due date is the review deadline. An additional reviewer who is added after the reviewing
+    // phase gets until the decision date, and at least a week. Trigger assigns_check rejects conflicted or overloaded reviewers.
     private static Task<int> Assign(Db db, int uid, int paperId, int reviewerId) => db.Exec("""
         INSERT INTO assigns (reviewer_id, paper_id, assigned_by, due_date, anon_label)
-        SELECT @reviewer_id, p.paper_id, @user_id, c.review_deadline,
+        SELECT @reviewer_id, p.paper_id, @user_id,
+               CASE WHEN c.phase IN ('bidding', 'reviewing') AND NOW() < c.review_deadline THEN c.review_deadline
+                    ELSE GREATEST(c.decision_date, NOW() + INTERVAL 7 DAY) END,
                CHAR(COALESCE((SELECT MAX(ASCII(a.anon_label)) FROM assigns a WHERE a.paper_id = p.paper_id), 64) + 1
                     USING ascii)
         FROM paper p

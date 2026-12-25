@@ -17,7 +17,7 @@ const NEXT_STEP: Record<string, string> = {
   rebuttal: 'Close the rebuttal and open the reviewer discussion.',
   discussion: 'Close the discussion and start making decisions.',
   decision: 'Release the decisions to the authors and ask for camera-ready versions. Every paper needs a decision first.',
-  camera_ready: 'Publish the program.',
+  camera_ready: 'Publish the program. Accepted papers without a camera-ready version are removed from it.',
   program: 'Mark the conference as completed.',
 }
 
@@ -66,14 +66,22 @@ function Overview({ d, reload }: { d: Row; reload: () => void }) {
                 : 'Waiting for an administrator to approve the conference.'}
           </div>
         )}
+        {c.phase === 'camera_ready' && (stats.data?.missing_camera_ready ?? 0) > 0 && (
+          <div className="alert warn" style={{ marginTop: 12 }}>
+            {stats.data.missing_camera_ready} accepted paper(s) still have no camera-ready version (due {fmtDateTime(c.camera_ready_deadline)}).
+          </div>
+        )}
         {d.next_phase && (
           <div className="spread" style={{ marginTop: 14 }}>
             <span className="small">{NEXT_STEP[c.phase]}</span>
             <button className="btn" disabled={busy} onClick={async () => {
-              if (!confirm(`Move ${c.acronym} ${c.year} to the ${cap(d.next_phase)} phase?`)) return
+              const missing = c.phase === 'camera_ready' ? stats.data?.missing_camera_ready ?? 0 : 0
+              if (!confirm(`Move ${c.acronym} ${c.year} to the ${cap(d.next_phase)} phase?`
+                + (missing ? `\n\n${missing} accepted paper(s) have no camera-ready version and will be removed from the program. The camera-ready deadline is ${fmtDateTime(c.camera_ready_deadline)}.` : ''))) return
               await run(async () => {
                 const r = await api.post(`/conferences/${c.conf_id}/advance`)
                 if (r.detected_conflicts) toast(`${r.detected_conflicts} detected conflict(s) were saved.`)
+                if (r.removed_papers) toast(`${r.removed_papers} paper(s) without a camera-ready version were removed.`, 'warn')
               }, `Moved to the ${cap(d.next_phase)} phase.`)
               reload()
             }}>Move to {cap(d.next_phase)}</button>
@@ -307,13 +315,15 @@ function Committee({ d }: { d: Row }) {
 function Assign({ d }: { d: Row }) {
   const c = d.conference
   const papers = useLoad<Row[]>(() => api.get(`/conferences/${c.conf_id}/assignments`), [c.conf_id])
-  const [selected, setSelected] = useState<number | null>(null)
+  const [params] = useSearchParams()
+  const [selected, setSelected] = useState<number | null>(Number(params.get('paper')) || null)
   const { busy, run } = useAction()
   const paperId = selected ?? papers.data?.[0]?.paper_id ?? null
-  const canAssign = ['bidding', 'reviewing', 'rebuttal', 'discussion'].includes(c.phase)
+  const canAssign = ['bidding', 'reviewing', 'rebuttal', 'discussion', 'decision'].includes(c.phase)
 
   return (
     <>
+      {['rebuttal', 'discussion', 'decision'].includes(c.phase) && <div className="alert info">Reviewing is over, but you can still add a reviewer to a paper. They have until the decision date, or at least a week, to submit.</div>}
       {!canAssign && <div className="alert info">Reviewers are assigned from the bidding phase on. The conference is in the {cap(c.phase)} phase.</div>}
       <Card title="Submitted papers" q="D1" actions={canAssign && ['bidding', 'reviewing'].includes(c.phase) && (
         <button className="btn small secondary" disabled={busy} onClick={async () => {
@@ -415,6 +425,9 @@ export function AssignPaper({ paperId, canAssign, onChange }: { paperId: number;
   )
 }
 
+/** Papers whose reviewers differ by at least this many points are marked for an additional reviewer. */
+const HIGH_GAP = 2
+
 function Papers({ d }: { d: Row }) {
   const c = d.conference
   const papers = useLoad<Row[]>(() => api.get(`/conferences/${c.conf_id}/papers`), [c.conf_id])
@@ -424,24 +437,32 @@ function Papers({ d }: { d: Row }) {
     run(() => api.post(`/papers/${id}/decision`, { decision, presentation_type }), 'Decision saved.').then(papers.reload)
 
   return (
-    <Card title="Papers" hint={deciding ? 'Accept each paper with a presentation type, or reject it. Authors see the decisions when you release them (next phase).'
+    <Card title="Papers" hint={deciding ? 'Accept each paper with a presentation type, or reject it, once all its reviews are in. Authors see the decisions when you release them (next phase).'
       : 'Sorted by status and average score. Decisions are made in the decision phase.'}>
       <Loaded state={papers}>
         {rows => rows.length === 0 ? <Empty>No papers yet.</Empty> : (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Paper</th><th>Track</th><th>Average</th><th>Reviews</th><th>Meta-review</th><th>Status</th><th /></tr></thead>
+              <thead><tr><th>Paper</th><th>Track</th><th>Average</th><th title="Highest minus lowest overall rating">Disagreement</th><th>Reviews</th><th>Meta-review</th><th>Status</th><th /></tr></thead>
               <tbody>{rows.map(r => (
                 <tr key={r.paper_id}>
                   <td><Link to={forumLink(r.paper_id)}><b>#{r.paper_id} {r.title}</b></Link><div className="small muted">{r.authors}</div></td>
                   <td>{r.track}</td>
+                  {r.own_paper ? <td colSpan={4} className="small muted">Your own paper: another program chair handles it.</td> : <>
                   <td><b>{fmtScore(r.avg_score)}</b></td>
+                  <td className="nowrap">{r.reviews_submitted < 2 ? <span className="muted">—</span>
+                    : <><span className={`badge ${r.score_gap >= HIGH_GAP ? 'warn' : ''}`}>{r.score_gap}</span> <span className="small muted">({r.lowest}–{r.highest})</span></>}
+                    {r.score_gap >= HIGH_GAP && r.status === 'submitted' && (
+                      <div className="small"><Link to={`${groupLink(c.conf_id)}/Program_Chairs&tab=assign&paper=${r.paper_id}`}>Add a reviewer</Link></div>)}</td>
                   <td className="nowrap">{r.reviews_submitted} / {r.assigned}{r.assigned < r.required && r.status === 'submitted' && <div className="small" style={{ color: 'var(--warn)' }}>needs {r.required}</div>}</td>
                   <td className="small">{r.recommendation ? cap(RECOMMENDATIONS.find(x => x[0] === r.recommendation)?.[1]) : <span className="muted">—</span>}
-                    {r.area_chair && <div className="muted">{r.area_chair}</div>}</td>
+                    {r.area_chair && <div className="muted">{r.area_chair}</div>}</td></>}
                   <td><StatusBadge status={r.status} />{r.presentation_type && <div className="small muted">{r.presentation_type}</div>}</td>
                   <td className="actions">
-                    {deciding && ['submitted', 'accepted', 'rejected'].includes(r.status) && (
+                    {deciding && !r.own_paper && (r.reviews_submitted === 0 || r.reviews_submitted < r.assigned) && r.status === 'submitted' && (
+                      <span className="small muted">{r.assigned === 0 ? 'No reviews yet' : `${r.assigned - r.reviews_submitted} review(s) missing`}</span>
+                    )}
+                    {deciding && !r.own_paper && r.reviews_submitted > 0 && r.reviews_submitted >= r.assigned && ['submitted', 'accepted', 'rejected'].includes(r.status) && (
                       <div className="row" style={{ justifyContent: 'flex-end', gap: 4 }}>
                         {['oral', 'spotlight', 'poster'].map(t => (
                           <button key={t} className={`btn small ${r.decision === 'accept' && r.presentation_type === t ? '' : 'secondary'}`} disabled={busy}
@@ -450,7 +471,7 @@ function Papers({ d }: { d: Row }) {
                         <button className={`btn small ${r.decision === 'reject' ? 'danger' : 'secondary'}`} disabled={busy} onClick={() => decide(r.paper_id, 'reject')}>Reject</button>
                       </div>
                     )}
-                    {!deciding && r.status === 'submitted' && !['camera_ready', 'program', 'completed'].includes(c.phase) && (
+                    {!deciding && !r.own_paper && r.status === 'submitted' && !['camera_ready', 'program', 'completed'].includes(c.phase) && (
                       <button className="btn ghost small" disabled={busy} onClick={() => {
                         if (confirm(`Remove paper #${r.paper_id} (desk rejection)?`)) run(() => api.post(`/papers/${r.paper_id}/remove`), 'Paper removed.').then(papers.reload)
                       }}>Remove</button>
@@ -521,6 +542,9 @@ function ProgramTab({ d }: { d: Row }) {
           <div><button className="btn" disabled={busy || !canPlan}>Add session</button></div>
         </form>
       </Card>
+      {(program.data?.warnings ?? []).length > 0 && (
+        <div className="alert warn">{program.data.warnings.map((w: string) => <div key={w}>{w}</div>)}</div>
+      )}
       <Loaded state={program}>
         {pr => (
           <Card title="Sessions" actions={<Link className="btn small secondary" to={`${groupLink(c.conf_id)}&tab=program`}>View the published program</Link>}>
@@ -550,10 +574,13 @@ function ProgramTab({ d }: { d: Row }) {
                 <tbody>{accepted.map(r => (
                   <tr key={r.paper_id}>
                     <td><b>#{r.paper_id} {r.title}</b><div className="small muted">{r.authors}</div></td>
-                    <td>{cap(r.presentation_type)}</td>
+                    <td>{cap(r.presentation_type)}{!r.has_camera_ready && <div><span className="badge warn">No camera-ready version</span></div>}</td>
                     <td>
                       <select value={r.session_id ?? ''} disabled={busy || !canPlan} onChange={e =>
-                        run(() => api.put(`/papers/${r.paper_id}/session`, { session_id: e.target.value || null }), 'Program updated.').then(reload)}>
+                        run(async () => {
+                          const res = await api.put(`/papers/${r.paper_id}/session`, { session_id: e.target.value || null })
+                          for (const w of res.warnings ?? []) toast(w, 'warn')
+                        }, 'Program updated.').then(reload)}>
                         <option value="">Not scheduled</option>
                         {sessions.filter(x => x.session_type !== 'keynote').map(x => <option key={x.session_id} value={x.session_id}>{x.title} ({fmtDate(x.session_date)} {fmtTime(x.start_time)})</option>)}
                       </select>

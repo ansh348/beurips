@@ -48,9 +48,10 @@ public static class ForumEndpoints
         var rawStatus = paper.Str("status");
         var released = Phases.DecisionsReleased(phase);
 
-        var isChair = await access.IsChair(uid, confId);
-        var isAc = await access.IsPaperAreaChair(uid, paperId);
+        // a chair who wrote the paper sees it as an author, not as a chair
         var isAuthor = await access.IsAuthor(uid, paperId);
+        var isChair = !isAuthor && await access.IsChair(uid, confId);
+        var isAc = !isAuthor && await access.IsPaperAreaChair(uid, paperId);
         var isReviewer = await access.IsAssigned(uid, paperId);
         var isPublic = rawStatus == "accepted" && released;
         var isBidder = !isReviewer && rawStatus == "submitted" && Phases.Between(phase, "bidding", "discussion")
@@ -210,7 +211,7 @@ public static class ForumEndpoints
                 LEFT JOIN scores s ON s.review_id = r.review_id AND s.conf_id = rc.conf_id AND s.criterion_no = rc.criterion_no
                 WHERE rc.conf_id = @conf_id ORDER BY rc.criterion_no
                 """, new { paper_id = paperId, uid, conf_id = confId });
-            var open = phase == "reviewing" && DateTime.Now <= Convert.ToDateTime(conference!["review_deadline"]);
+            var open = await ReviewEndpoints.ReviewIsOpen(db, uid, paperId);
             var submitted = mine?.Str("status") == "submitted";
             myReview = new
             {
@@ -265,6 +266,7 @@ public static class ForumEndpoints
                 @abstract = paper["abstract"],
                 track = paper["track"],
                 status,
+                missed_camera_ready = rawStatus == "removed" && paper.StrOrNull("decision") == "accept",
                 presentation_type = decisionVisible ? paper["presentation_type"] : null,
                 submitted_at = paper["submitted_at"],
                 last_modified = versions.Count > 0 ? versions[0]["uploaded_at"] : paper["submitted_at"],
@@ -295,7 +297,7 @@ public static class ForumEndpoints
                 meta_review = isAc && Phases.Between(phase, "reviewing", "decision"),
                 rate = isAc,
                 decide = isChair && phase == "decision" && rawStatus is "submitted" or "accepted" or "rejected",
-                assign = isChair && rawStatus == "submitted" && Phases.Between(phase, "bidding", "discussion"),
+                assign = isChair && rawStatus == "submitted" && Phases.Between(phase, "bidding", "decision"),
                 desk_reject = isChair && rawStatus == "submitted" && paper["decision"] is null,
                 edit_paper = canEditPaper,
                 withdraw = isAuthor && rawStatus == "submitted" && !Phases.AtLeast(phase, "decision"),

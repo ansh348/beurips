@@ -40,6 +40,14 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
     };
     o.Events = new JwtBearerEvents
     {
+        // a suspended account loses access at once, not when its token expires
+        OnTokenValidated = async ctx =>
+        {
+            var db = ctx.HttpContext.RequestServices.GetRequiredService<Db>();
+            if (!int.TryParse(ctx.Principal?.FindFirst("uid")?.Value, out var uid)
+                || !await db.Exists("SELECT 1 FROM users WHERE user_id = @uid AND account_status = 'active'", new { uid }))
+                ctx.Fail("This account is not active.");
+        },
         OnChallenge = async ctx =>
         {
             ctx.HandleResponse();
@@ -61,6 +69,7 @@ app.UseAuthorization();
 var api = app.MapGroup("/api");
 api.MapGet("/health", async (Db db) => new { ok = true, database = await db.Scalar("SELECT DATABASE()") });
 AccountEndpoints.MapPublic(api);
+ProceedingsEndpoints.Map(api);
 
 var secured = api.MapGroup("").RequireAuthorization();
 AccountEndpoints.Map(secured);

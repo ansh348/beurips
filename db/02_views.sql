@@ -81,3 +81,69 @@ SELECT r.user_id AS researcher_id,
          WHERE rv.reviewer_id = r.user_id) AS avg_review_quality
 FROM researcher r
 JOIN users u ON u.user_id = r.user_id;
+
+-- 4.1.5 Review progress and score disagreement of a paper (functionality 2(b)):
+-- score_gap is the difference between the highest and the lowest overall rating.
+CREATE VIEW paper_score_summary AS
+SELECT p.paper_id,
+       p.conf_id,
+       COUNT(a.reviewer_id) AS assigned,
+       COUNT(r.review_id)   AS completed,
+       MIN(r.overall_rating) AS lowest,
+       MAX(r.overall_rating) AS highest,
+       MAX(r.overall_rating) - MIN(r.overall_rating) AS score_gap
+FROM paper p
+LEFT JOIN assigns a ON a.paper_id = p.paper_id
+LEFT JOIN review r  ON r.reviewer_id = a.reviewer_id
+                   AND r.paper_id = a.paper_id
+                   AND r.status = 'submitted'
+GROUP BY p.paper_id, p.conf_id;
+
+-- 4.1.6 Admin report: submissions and acceptance rate per track (functionality 3(b)).
+-- The rate counts decided papers only.
+CREATE VIEW track_statistics AS
+SELECT t.conf_id,
+       t.track_no,
+       COUNT(p.paper_id) AS submissions,
+       COUNT(CASE WHEN p.status = 'withdrawn'  THEN 1 END) AS withdrawn,
+       COUNT(CASE WHEN p.decision = 'accept'   THEN 1 END) AS accepted,
+       COUNT(CASE WHEN p.decision = 'reject'   THEN 1 END) AS rejected,
+       ROUND(100 * COUNT(CASE WHEN p.decision = 'accept' THEN 1 END)
+                 / NULLIF(COUNT(p.decision), 0), 1) AS acceptance_rate
+FROM track t
+LEFT JOIN paper p ON p.conf_id = t.conf_id AND p.track_no = t.track_no
+GROUP BY t.conf_id, t.track_no;
+
+-- 4.1.7 Admin report: reviewer workload and average review completion time (3(b)).
+CREATE VIEW reviewer_workload AS
+SELECT a.reviewer_id,
+       p.conf_id,
+       COUNT(*) AS assigned,
+       COUNT(r.review_id) AS completed,
+       COUNT(CASE WHEN r.submitted_at > a.due_date
+                    OR (r.review_id IS NULL AND a.due_date < NOW()) THEN 1 END) AS late,
+       ROUND(AVG(TIMESTAMPDIFF(HOUR, a.assigned_at, r.submitted_at)) / 24, 1) AS avg_days
+FROM assigns a
+JOIN paper p       ON p.paper_id = a.paper_id
+LEFT JOIN review r ON r.reviewer_id = a.reviewer_id
+                  AND r.paper_id = a.paper_id
+                  AND r.status = 'submitted'
+GROUP BY a.reviewer_id, p.conf_id;
+
+-- 4.1.8 Authors with papers in two sessions of a conference that overlap in time (2(e)).
+-- Any author may present, so every author of both papers counts.
+CREATE VIEW parallel_presentation AS
+SELECT s1.conf_id,
+       w1.author_id,
+       p1.paper_id AS paper_1, s1.session_id AS session_1,
+       p2.paper_id AS paper_2, s2.session_id AS session_2
+FROM session s1
+JOIN session s2 ON s2.conf_id = s1.conf_id
+               AND s2.session_id <> s1.session_id
+               AND s2.session_date = s1.session_date
+               AND s1.start_time < s2.end_time
+               AND s2.start_time < s1.end_time
+JOIN paper p1  ON p1.session_id = s1.session_id
+JOIN paper p2  ON p2.session_id = s2.session_id AND p1.paper_id < p2.paper_id
+JOIN writes w1 ON w1.paper_id = p1.paper_id
+JOIN writes w2 ON w2.paper_id = p2.paper_id AND w2.author_id = w1.author_id;

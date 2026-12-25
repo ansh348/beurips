@@ -40,6 +40,8 @@ To use a different MySQL server, change `ConnectionStrings:Default` in
 `BEURIPS_DB_PASSWORD` for `db-reset.ps1`. The demo dates are relative to the moment you load the seed,
 so `db-reset.ps1` also brings the deadlines back to the present.
 
+An existing database gets new views and triggers from `.\scripts\db-upgrade.ps1`, which keeps its data.
+
 ### Demo accounts
 
 Every password is `beurips123`, and the login page lets you log in with one click.
@@ -77,7 +79,8 @@ its own name and is not affiliated with OpenReview.
 | `/tasks` | Every pending task by venue, with due dates; committee invitations are accepted here |
 | `/profile?id=4`, `/profile/edit` | Profile with the reviewing record (X15); names, links, expertise, publications, password |
 | `/search?term=...` | Venues, published papers (and your own) and people |
-| `/venues`, `/venue-request`, `/top-reviewers`, `/admin` | All venues with the A1 filters, Host a Venue, Top Reviewers (X16), Administrator Panel |
+| `/venues`, `/venue-request`, `/top-reviewers`, `/admin` | All venues with the A1 filters, Host a Venue, Top Reviewers (X16), Administrator Panel with the reports |
+| `/proceedings` | Accepted papers and programs of the published conferences, open to guests |
 
 The forum (`GET /papers/{id}/forum`, `Endpoints/ForumEndpoints.cs`) sends each person only the notes
 their role may read. A reviewer sees the other reviews once their own is submitted. Authors see the
@@ -94,7 +97,8 @@ into the API and serves both, and `MySQL` is a MySQL 8 database. `web` reads two
 `ConnectionStrings__Default` (pointing at the MySQL service over Railway's private network) and
 `Jwt__Key`. Uploaded PDFs go to a volume mounted at `/app/storage`.
 
-To redeploy after a change: `railway up --service web`. To reload the demo data, open a TCP proxy on
+To redeploy after a change: `railway up --service web`. If `db/02_views.sql` or `db/03_triggers.sql` changed, run
+`scripts/db-upgrade.ps1` against the MySQL service first. To reload the demo data, open a TCP proxy on
 the MySQL service and run `db/*.sql` against it in order, as `scripts/db-reset.ps1` does locally.
 
 ## Testing
@@ -106,9 +110,10 @@ node scripts/e2e.mjs        # the API must be running
 It takes a new conference through every phase over HTTP: registration, proposal and approval,
 committee invitations (the eligibility trigger), submission with a PDF, bidding, conflict detection,
 assignment, reviews, the rebuttal, discussion, quality ratings, meta-review, decision, release,
-camera-ready, the program and the track record. It runs **97 checks**, including the refusals: the
+camera-ready, the program and the track record. It runs **128 checks**, including the refusals: the
 CHECK constraints, the triggers, double-blind anonymity, deadlines and permissions, and who may read
-which note of a paper's forum in each phase. It creates its own
+which note of a paper's forum in each phase. A second conference covers the decision rules, a chair with a
+paper of their own, camera-ready removal, parallel sessions, the reports and guest access. It creates its own
 users with unique names, so it can run again and again against the demo data; `db-reset.ps1` clears them.
 
 ## Where the report lives in the code
@@ -119,8 +124,8 @@ the query from Section 3 behind it (A2, B10, D3...), like the report's wireframe
 | Report | Code |
 |---|---|
 | 2 Tables | `db/01_schema.sql` |
-| 4.1 Views: `reviewer_load`, `auto_conflict`, `author_visible_review`, `researcher_track_record` | `db/02_views.sql` |
-| 4.2 Triggers: `assigns_check`, `review_update_avg`, `invites_check_eligibility`, `invites_join_committee` | `db/03_triggers.sql` |
+| 4.1 Views: `reviewer_load`, `auto_conflict`, `author_visible_review`, `researcher_track_record` | `db/02_views.sql`, which adds `paper_score_summary`, `track_statistics`, `reviewer_workload` and `parallel_presentation` |
+| 4.2 Triggers: `assigns_check`, `review_update_avg`, `invites_check_eligibility`, `invites_join_committee` | `db/03_triggers.sql`, which adds `paper_decision_check` and `conference_drop_unfinished` |
 | 4.3 Constraints | named CHECKs in `db/01_schema.sql`; their messages in `Infrastructure/Errors.cs` |
 | 3.1 REG-1…4, LOG-1…2 (registration, login) | `Endpoints/AccountEndpoints.cs` · `pages/Register.tsx`, `Login.tsx`, `Home.tsx` |
 | ADM-1, conference approval, X5–X7 publication verification | `Endpoints/AdminEndpoints.cs` · `pages/Admin.tsx` |
@@ -131,6 +136,8 @@ the query from Section 3 behind it (A2, B10, D3...), like the report's wireframe
 | 3.2.5 E1–E10 writing reviews | `Endpoints/ReviewEndpoints.cs` · `pages/Group.tsx` (Reviewer Console), `Forum.tsx` (Official Review editor) |
 | 3.2.6 F1–F3 status, anonymous reviews, rebuttal | `Endpoints/ForumEndpoints.cs` · `pages/Forum.tsx` |
 | 3.2.7 X1–X16 track record, invitations, quality ratings, Top Reviewers | `Endpoints/TrackRecordEndpoints.cs` · `pages/EditProfile.tsx`, `Tasks.tsx`, `Group.tsx` (Area Chair Console), `Forum.tsx` (Review Rating), `People.tsx`, `Profile.tsx`, `ChairConsole.tsx` (Reviewer & Area Chair Status tab) |
+| Admin reports RPT-1…3 (functionality 3(b)) | `Endpoints/AdminEndpoints.cs` · `pages/Admin.tsx` (Reports tab) |
+| Guest access to proceedings and programs (FR3) | `Endpoints/ProceedingsEndpoints.cs` · `pages/Proceedings.tsx` |
 | Phases, sessions and the program | `Endpoints/ConferenceEndpoints.cs` · `pages/ChairConsole.tsx`, `Program.tsx` (venue Program tab) |
 
 Server paths are under `server/BeurIPS.Api/`, page paths under `web/src/`.
@@ -142,6 +149,14 @@ Server paths are under `server/BeurIPS.Api/`, page paths under `web/src/`.
   setup needs an administrator's approval, at least one track and one review criterion; closing bidding
   runs C7 (the detected conflicts are saved); releasing the decisions needs every paper decided.
 - **Decisions are hidden** from authors (F1) until the conference reaches `camera_ready`.
+- **Decisions need every assigned review** (trigger `paper_decision_check`). A chair can wait, remove the reviewer
+  who has not submitted, or add another one until the decisions are made. A late addition is due on the decision
+  date, or after a week if that is later.
+- **A chair's own paper** is handled by another chair: its author-chair sees it as an author does and cannot assign
+  reviewers to it or decide on it.
+- **Camera-ready**: when the chair publishes the program, accepted papers without a camera-ready version are removed
+  (trigger `conference_drop_unfinished`). The console says how many are missing before the chair confirms.
+- **Parallel sessions**: the schema does not record who presents, so the warning covers every author of both papers.
 - **Anonymous labels** (A, B, C...) take the next free letter, so a reviewer who is removed and assigned
   again gets a new one rather than reusing another reviewer's.
 - **Reviews** can be revised after submission until the discussion ends, and the trigger keeps the

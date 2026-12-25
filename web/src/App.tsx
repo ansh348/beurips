@@ -16,6 +16,7 @@ import EditProfile from './pages/EditProfile'
 import Search from './pages/Search'
 import NewConference from './pages/NewConference'
 import People from './pages/People'
+import Proceedings from './pages/Proceedings'
 import Admin from './pages/Admin'
 
 export default function App() {
@@ -30,6 +31,7 @@ export default function App() {
         {!user ? (
           <Routes>
             <Route path="/signup" element={<Register />} />
+            <Route path="/proceedings" element={<Proceedings />} />
             <Route path="*" element={<Login />} />
           </Routes>
         ) : (
@@ -46,6 +48,7 @@ export default function App() {
             <Route path="/profile" element={<Profile />} />
             <Route path="/profile/edit" element={<EditProfile />} />
             <Route path="/search" element={<Search />} />
+            <Route path="/proceedings" element={<Proceedings />} />
             <Route path="/top-reviewers" element={<People />} />
             <Route path="/admin" element={<Admin />} />
             <Route path="*" element={<NotFound />} />
@@ -108,7 +111,7 @@ function NavBar() {
         </div>
         <div className="right">
           {!user ? (
-            <NavLink to="/login" className="or-navlink">Login</NavLink>
+            <><NavLink to="/proceedings" className="or-navlink">Proceedings</NavLink><NavLink to="/login" className="or-navlink">Login</NavLink></>
           ) : (
             <>
               {user.user_type === 'admin'
@@ -169,9 +172,9 @@ function Footer() {
           <Link to="/venues">All Venues</Link>
           {user?.user_type !== 'admin' ? <Link to="/venue-request">Host a Venue</Link> : <Link to="/admin">Administrator Panel</Link>}
           <Link to="/top-reviewers">Top Reviewers</Link>
+          <Link to="/proceedings">Proceedings</Link>
           <Link to="/tasks">Tasks</Link>
           <Link to="/profile/edit">Edit Profile</Link>
-          <span />
           <button onClick={toggleQueryLabels}>{on ? 'Hide' : 'Show'} the Design Report's query labels</button>
           <span />
         </div>

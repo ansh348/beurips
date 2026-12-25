@@ -106,7 +106,7 @@ function ForumBody({ d, reload, initial }: { d: Row; reload: () => void; initial
         </div>
         <div className="forum-meta">
           <span className="item">&#128197; {p.status === 'accepted' ? 'Published' : 'Submitted'}: {fmtDate(p.submitted_at)}, Last Modified: {fmtDate(p.last_modified)}</span>
-          <span className="item venue">&#127963; {venueLabel(c, p.status, p.presentation_type)} <Q id="F1" /></span>
+          <span className="item venue">&#127963; {venueLabel(c, p.status, p.presentation_type, p.missed_camera_ready)} <Q id="F1" /></span>
           <span className="item">&#128065; Readers: {readers}</span>
           {v.can_read_file && p.versions.length > 0 && (
             <span className="item">&#128196; Revisions: {(p.versions as Row[]).map((x, i) => (
@@ -146,7 +146,7 @@ function ForumBody({ d, reload, initial }: { d: Row; reload: () => void; initial
           {can.comment && <button className="btn sm" onClick={() => setEditor({ kind: 'comment' })}>Official Comment</button>}
           {can.meta_review && <button className="btn sm" onClick={() => setEditor({ kind: 'meta_review' })}>{d.meta_review ? 'Edit Meta Review' : 'Meta Review'}</button>}
           {can.decide && <button className="btn sm" onClick={() => setEditor({ kind: 'decision' })}>{d.decision ? 'Edit Decision' : 'Decision'}</button>}
-          {myReview && !myReview.can_edit && !myReview.review && <span className="muted small">The review form is closed: reviewing runs during the reviewing phase until {fmtDateTime(myReview.due_date)}.</span>}
+          {myReview && !myReview.can_edit && !myReview.review && <span className="muted small">The review form is closed. Your review was due on {fmtDateTime(myReview.due_date)}.</span>}
           {v.is_bidder && <span className="muted small">You see this submission because it is in your track. <Link to={`/invitation?id=${c.conf_id}/Reviewers/-/Bid`}>Go to the bidding page</Link></span>}
         </div>
         {editor?.kind === 'review' && <ReviewEditor d={d} onCancel={close} onDone={done} />}

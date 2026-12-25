@@ -5,7 +5,7 @@ using BeurIPS.Api.Infrastructure;
 namespace BeurIPS.Api.Endpoints;
 
 /// <summary>The administrator panel: accounts (3.1.3), conference approval, publication
-/// verification (3.3.1), users and the campus catalogue.</summary>
+/// verification (3.3.1), users, the campus catalogue and the reports (functionality 3(b)).</summary>
 public static class AdminEndpoints
 {
     public static void Map(RouteGroupBuilder api)
@@ -155,6 +155,23 @@ public static class AdminEndpoints
             return new { area_id = id };
         });
 
+        admin.MapPut("/areas/{areaId:int}", async (int areaId, JsonElement b, Db db) =>
+        {
+            if (!await db.Exists("SELECT 1 FROM research_area WHERE area_id = @area_id", new { area_id = areaId }))
+                throw ApiError.NotFound("No such research area.");
+            await db.Exec("UPDATE research_area SET name = @name WHERE area_id = @area_id",
+                new { area_id = areaId, name = b.ReqStr("name") });
+            return new { ok = true };
+        });
+
+        // The foreign keys of covers, tagged_with and has_expertise protect areas that are in use.
+        admin.MapDelete("/areas/{areaId:int}", async (int areaId, Db db) =>
+        {
+            var n = await db.Exec("DELETE FROM research_area WHERE area_id = @area_id", new { area_id = areaId });
+            if (n == 0) throw ApiError.NotFound("No such research area.");
+            return new { ok = true };
+        });
+
         admin.MapPost("/departments", async (JsonElement b, Db db) =>
         {
             await db.Exec("INSERT INTO department (dept_code, name, faculty) VALUES (@dept_code, @name, @faculty)",
@@ -185,5 +202,65 @@ public static class AdminEndpoints
             });
             return new { ok = true };
         });
+
+        MapReports(admin);
+    }
+
+    // Reports (functionality 3(b)). Every filter is optional: NULL means "not used".
+    private static void MapReports(RouteGroupBuilder admin)
+    {
+        // RPT-1  Submissions and acceptance rate per track
+        admin.MapGet("/reports/tracks", (int? conf_id, int? year, string? sort, Db db) => db.Query("""
+            SELECT c.conf_id, c.acronym, c.year, t.name AS track, d.name AS department,
+                   ts.submissions, ts.withdrawn, ts.accepted, ts.rejected, ts.acceptance_rate,
+                   ROUND(100 * ts.submissions / NULLIF(SUM(ts.submissions) OVER (PARTITION BY c.conf_id), 0), 1) AS share_of_conference
+            FROM track_statistics ts
+            JOIN track t      ON t.conf_id = ts.conf_id AND t.track_no = ts.track_no
+            JOIN conference c ON c.conf_id = ts.conf_id
+            JOIN department d ON d.dept_code = t.dept_code
+            WHERE c.approval_decision = 'approved'
+              AND (@conf_id IS NULL OR c.conf_id = @conf_id)
+              AND (@year    IS NULL OR c.year = @year)
+            ORDER BY CASE @sort WHEN 'rate' THEN ts.acceptance_rate WHEN 'submissions' THEN ts.submissions END DESC,
+                     c.year DESC, c.acronym, t.track_no
+            """, new { conf_id, year, sort = (sort ?? "submissions").OneOf("order", "submissions", "rate", "conference") }));
+
+        // RPT-2  Reviewer workload and average review completion time
+        admin.MapGet("/reports/reviewers", (int? conf_id, int? year, string? sort, Db db) => db.Query("""
+            SELECT u.user_id, u.first_name, u.last_name, u.affiliation,
+                   x.conferences, x.assigned, x.completed, x.late, x.avg_days
+            FROM (SELECT rw.reviewer_id,
+                         COUNT(*) AS conferences,
+                         SUM(rw.assigned) AS assigned, SUM(rw.completed) AS completed, SUM(rw.late) AS late,
+                         ROUND(SUM(rw.avg_days * rw.completed) / NULLIF(SUM(rw.completed), 0), 1) AS avg_days
+                  FROM reviewer_workload rw
+                  JOIN conference c ON c.conf_id = rw.conf_id
+                  WHERE (@conf_id IS NULL OR c.conf_id = @conf_id)
+                    AND (@year    IS NULL OR c.year = @year)
+                  GROUP BY rw.reviewer_id) x
+            JOIN users u ON u.user_id = x.reviewer_id
+            ORDER BY CASE @sort WHEN 'time' THEN x.avg_days WHEN 'late' THEN x.late ELSE x.assigned END DESC,
+                     x.assigned DESC, u.last_name
+            """, new { conf_id, year, sort = (sort ?? "assigned").OneOf("order", "assigned", "time", "late") }));
+
+        // RPT-3  Most active authors across conferences; authors with equal numbers share a rank
+        admin.MapGet("/reports/authors", (int? year, int? min_papers, Db db) => db.Query("""
+            SELECT RANK() OVER (ORDER BY COUNT(*) DESC, COUNT(DISTINCT p.conf_id) DESC) AS position,
+                   u.user_id, u.first_name, u.last_name, u.affiliation,
+                   COUNT(*) AS papers,
+                   COUNT(DISTINCT p.conf_id) AS conferences,
+                   COUNT(CASE WHEN p.decision = 'accept' THEN 1 END) AS accepted,
+                   COUNT(CASE WHEN w.author_order = 1 THEN 1 END) AS first_author
+            FROM writes w
+            JOIN paper p      ON p.paper_id = w.paper_id
+            JOIN conference c ON c.conf_id = p.conf_id
+            JOIN users u      ON u.user_id = w.author_id
+            WHERE p.status <> 'withdrawn'
+              AND (@year IS NULL OR c.year = @year)
+            GROUP BY u.user_id, u.first_name, u.last_name, u.affiliation
+            HAVING COUNT(*) >= @min_papers
+            ORDER BY position, accepted DESC, u.last_name
+            LIMIT 50
+            """, new { year, min_papers = min_papers ?? 1 }));
     }
 }

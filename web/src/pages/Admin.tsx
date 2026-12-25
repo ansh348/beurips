@@ -3,17 +3,17 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { api, qs, type Row } from '../api'
 import { Card, Empty, Field, Loaded, Page, PhaseBadge, Q, Stat, StatusBadge, Tabs, cap, fmtDate, fmtRange, groupLink, profileLink, useAction, useLoad } from '../ui'
 
-type Tab = 'overview' | 'conferences' | 'publications' | 'users' | 'admins' | 'catalogue'
+type Tab = 'overview' | 'conferences' | 'publications' | 'users' | 'admins' | 'catalogue' | 'reports'
 
 export default function Admin() {
   const [params, setParams] = useSearchParams()
   const tab = (params.get('tab') as Tab) ?? 'overview'
   const overview = useLoad(() => api.get('/admin/overview'), [tab])
   return (
-    <Page title="Administrator Panel" sub="Approve conferences, verify publications, manage accounts and the campus catalogue.">
+    <Page title="Administrator Panel" sub="Approve conferences, verify publications, manage accounts and the campus catalogue, and read the reports.">
       <Tabs<Tab> value={tab} onChange={t => setParams({ tab: t })} tabs={[
         ['overview', 'Overview'], ['conferences', 'Conference approval'], ['publications', 'Publication verification'],
-        ['users', 'Users'], ['admins', 'New administrator'], ['catalogue', 'Catalogue'],
+        ['users', 'Users'], ['admins', 'New administrator'], ['catalogue', 'Catalogue'], ['reports', 'Reports'],
       ]} />
       {tab === 'overview' && (
         <Loaded state={overview}>
@@ -32,6 +32,7 @@ export default function Admin() {
       {tab === 'users' && <Users />}
       {tab === 'admins' && <NewAdmin />}
       {tab === 'catalogue' && <Catalogue />}
+      {tab === 'reports' && <Reports />}
     </Page>
   )
 }
@@ -176,6 +177,7 @@ function Catalogue() {
   const state = useLoad(() => api.get('/catalogue'))
   const { busy, run } = useAction()
   const [area, setArea] = useState('')
+  const [editing, setEditing] = useState<{ area_id: number; name: string } | null>(null)
   const [dept, setDept] = useState({ dept_code: '', name: '', faculty: '' })
   const [building, setBuilding] = useState({ building_code: '', name: '' })
   const [room, setRoom] = useState({ building_code: '', room_no: '', capacity: '40', room_type: 'classroom' })
@@ -186,7 +188,21 @@ function Catalogue() {
       {c => (
         <div className="grid2">
           <Card title="Research areas">
-            <div style={{ marginBottom: 10 }}>{c.areas.map((a: Row) => <span key={a.area_id} className="badge" style={{ margin: '0 6px 6px 0' }}>{a.name}</span>)}</div>
+            <table className="small" style={{ marginBottom: 10 }}><tbody>{c.areas.map((a: Row) => (
+              <tr key={a.area_id}>
+                {editing?.area_id === a.area_id ? (
+                  <><td><input aria-label="Research area name" value={editing!.name} onChange={e => setEditing({ ...editing!, name: e.target.value })} /></td>
+                    <td className="actions">
+                      <button className="btn small" disabled={busy || !editing!.name.trim()} onClick={() => run(() => api.put(`/admin/areas/${a.area_id}`, { name: editing!.name }), 'Renamed.').then(ok => { if (ok) { setEditing(null); state.reload() } })}>Save</button>{' '}
+                      <button className="btn ghost small" onClick={() => setEditing(null)}>Cancel</button></td></>
+                ) : (
+                  <><td>{a.name}</td>
+                    <td className="actions">
+                      <button className="btn ghost small" onClick={() => setEditing({ area_id: a.area_id, name: a.name })}>Rename</button>{' '}
+                      <button className="btn ghost small" disabled={busy} onClick={() => run(() => api.del(`/admin/areas/${a.area_id}`), 'Deleted.').then(state.reload)}>Delete</button></td></>
+                )}
+              </tr>
+            ))}</tbody></table>
             <form className="row" onSubmit={e => { e.preventDefault(); add('/admin/areas', { name: area }, () => setArea('')) }}>
               <input required placeholder="New research area" value={area} onChange={e => setArea(e.target.value)} style={{ maxWidth: 280 }} />
               <button className="btn small" disabled={busy}>Add</button>
@@ -229,3 +245,95 @@ function Catalogue() {
   )
 }
 
+
+/** Functionality 3(b): three reports, filtered by conference or year and sorted by the database. */
+function Reports() {
+  const [conf, setConf] = useState('')
+  const [year, setYear] = useState('')
+  const [trackSort, setTrackSort] = useState('submissions')
+  const [revSort, setRevSort] = useState('assigned')
+  const [minPapers, setMinPapers] = useState('1')
+  const venues = useLoad<Row[]>(() => api.get('/admin/conferences'))
+  const tracks = useLoad<Row[]>(() => api.get(`/admin/reports/tracks${qs({ conf_id: conf, year, sort: trackSort })}`), [conf, year, trackSort])
+  const reviewers = useLoad<Row[]>(() => api.get(`/admin/reports/reviewers${qs({ conf_id: conf, year, sort: revSort })}`), [conf, year, revSort])
+  const authors = useLoad<Row[]>(() => api.get(`/admin/reports/authors${qs({ year, min_papers: minPapers })}`), [year, minPapers])
+  const approved = (venues.data ?? []).filter(v => v.approval_decision === 'approved')
+  const years = [...new Set(approved.map(v => v.year as number))]
+  const pct = (v: unknown) => (v === null || v === undefined ? '—' : `${Number(v)}%`)
+
+  return (
+    <>
+      <Card title="Filters">
+        <div className="grid3">
+          <Field label="Conference" hint="For the first two reports.">
+            <select value={conf} onChange={e => setConf(e.target.value)}>
+              <option value="">All conferences</option>
+              {approved.map(v => <option key={v.conf_id} value={v.conf_id}>{v.acronym} {v.year}</option>)}
+            </select>
+          </Field>
+          <Field label="Year">
+            <select value={year} onChange={e => setYear(e.target.value)}>
+              <option value="">All years</option>
+              {years.map(y => <option key={y} value={y}>{y}</option>)}
+            </select>
+          </Field>
+        </div>
+      </Card>
+      <Card title="Submissions and acceptance rate per track" q="RPT-1" hint="The acceptance rate counts the papers that have a decision."
+        actions={<select aria-label="Order of the tracks" value={trackSort} onChange={e => setTrackSort(e.target.value)}>
+          <option value="submissions">Most submissions first</option><option value="rate">Highest acceptance rate first</option><option value="conference">By conference</option>
+        </select>}>
+        <Loaded state={tracks}>
+          {rows => rows.length === 0 ? <Empty>No tracks match.</Empty> : (
+            <div className="table-wrap"><table>
+              <thead><tr><th>Conference</th><th>Track</th><th>Department</th><th>Submissions</th><th>Share</th><th>Withdrawn</th><th>Accepted</th><th>Rejected</th><th>Acceptance rate</th></tr></thead>
+              <tbody>{rows.map(r => (
+                <tr key={`${r.conf_id}-${r.track}`}>
+                  <td><Link to={groupLink(r.conf_id)}>{r.acronym} {r.year}</Link></td><td><b>{r.track}</b></td><td className="small">{r.department}</td>
+                  <td>{r.submissions}</td><td>{pct(r.share_of_conference)}</td><td>{r.withdrawn}</td><td>{r.accepted}</td><td>{r.rejected}</td><td><b>{pct(r.acceptance_rate)}</b></td>
+                </tr>
+              ))}</tbody>
+            </table></div>
+          )}
+        </Loaded>
+      </Card>
+      <Card title="Reviewer workload and completion time" q="RPT-2" hint="Average days from the assignment to the submitted review. Late counts reviews that came in, or are still missing, after their due date."
+        actions={<select aria-label="Order of the reviewers" value={revSort} onChange={e => setRevSort(e.target.value)}>
+          <option value="assigned">Most papers first</option><option value="time">Slowest first</option><option value="late">Most late reviews first</option>
+        </select>}>
+        <Loaded state={reviewers}>
+          {rows => rows.length === 0 ? <Empty>No reviewers match.</Empty> : (
+            <div className="table-wrap"><table>
+              <thead><tr><th>Reviewer</th><th>Conferences</th><th>Assigned</th><th>Completed</th><th>Late</th><th>Average days</th></tr></thead>
+              <tbody>{rows.map(r => (
+                <tr key={r.user_id}>
+                  <td><Link to={profileLink(r.user_id)}>{r.first_name} {r.last_name}</Link><div className="small muted">{r.affiliation}</div></td>
+                  <td>{r.conferences}</td><td><b>{r.assigned}</b></td><td>{r.completed}</td>
+                  <td>{r.late > 0 ? <span className="badge warn">{r.late}</span> : 0}</td><td>{r.avg_days === null ? '—' : Number(r.avg_days).toFixed(1)}</td>
+                </tr>
+              ))}</tbody>
+            </table></div>
+          )}
+        </Loaded>
+      </Card>
+      <Card title="Most active authors" q="RPT-3" hint="Across all conferences. Withdrawn papers are not counted; equal numbers share a rank."
+        actions={<select aria-label="Minimum number of papers" value={minPapers} onChange={e => setMinPapers(e.target.value)}>
+          {['1', '2', '3', '5'].map(n => <option key={n} value={n}>At least {n} paper{n === '1' ? '' : 's'}</option>)}
+        </select>}>
+        <Loaded state={authors}>
+          {rows => rows.length === 0 ? <Empty>No authors match.</Empty> : (
+            <div className="table-wrap"><table>
+              <thead><tr><th>Rank</th><th>Author</th><th>Papers</th><th>Conferences</th><th>Accepted</th><th>As first author</th></tr></thead>
+              <tbody>{rows.map(r => (
+                <tr key={r.user_id}>
+                  <td>{r.position}</td><td><Link to={profileLink(r.user_id)}>{r.first_name} {r.last_name}</Link><div className="small muted">{r.affiliation}</div></td>
+                  <td><b>{r.papers}</b></td><td>{r.conferences}</td><td>{r.accepted}</td><td>{r.first_author}</td>
+                </tr>
+              ))}</tbody>
+            </table></div>
+          )}
+        </Loaded>
+      </Card>
+    </>
+  )
+}

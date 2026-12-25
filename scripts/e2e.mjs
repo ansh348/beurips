@@ -347,7 +347,117 @@ async function main() {
   ok(Array.isArray(top), 'X16 the Top Reviewers list loads')
   ok((await chair.post(`/conferences/${cid}/advance`)).phase === 'completed', 'the chair marks the conference as completed')
 
+  await chairRules({ admin, conf, chair, author, coauthor, other, r1, r2, r3, db })
   console.log(`\nAll ${passed} checks passed.`)
+}
+
+// A second conference for the rules of functionalities 2 and 3: score disagreement, additional reviewers,
+// decisions, a chair with a paper of their own, camera-ready removal, parallel sessions, reports, guests.
+async function chairRules({ admin, conf, chair, author, coauthor, other, r1, r2, r3, db }) {
+  console.log('\nDecision rules, program rules and administration')
+  const cochair = await register('Ceren', 'Cochair', `Cochair College ${RUN}`, [db])
+  const { conf_id: cid } = await chair.post('/conferences', {
+    ...conf, name: `Second Test Conference ${RUN}`, acronym: `E2F${RUN}`.toUpperCase(), start_date: day(VENUE_DAY + 1), end_date: day(VENUE_DAY + 2),
+    min_pubs_reviewer: 0, max_submissions_per_author: 3, max_papers_per_reviewer: 6, min_reviewers_per_paper: 2,
+    criteria: [{ name: 'Quality', min_score: 1, max_score: 5 }],
+  })
+  await chair.post(`/conferences/${cid}/chairs`, { email: cochair.email })
+  await admin.post(`/admin/conferences/${cid}/approval`, { decision: 'approved' })
+  const advance = () => chair.post(`/conferences/${cid}/advance`)
+  await advance()
+  for (const r of [r1, r2, r3]) {
+    await chair.post(`/conferences/${cid}/invites`, { researcher_id: r.id, track_no: 1, role: 'reviewer', max_load: 6 })
+    await r.post('/invites/respond', { conf_id: cid, track_no: 1, response: 'accepted' })
+  }
+  const submit = async (who, title, ids) => {
+    const f = new FormData()
+    f.set('track_no', '1'); f.set('title', `${title} ${RUN}`); f.set('abstract', 'An abstract.'); f.set('author_ids', JSON.stringify(ids))
+    f.set('keywords', '["rules"]'); f.set('area_ids', `[${db}]`); f.set('file', pdf(), 'paper.pdf')
+    return (await who.upload(`/conferences/${cid}/papers`, f)).paper_id
+  }
+  const A = await submit(author, 'Disputed Paper', [author.id, coauthor.id])
+  const B = await submit(author, 'Agreed Paper', [author.id])
+  const C = await submit(chair, 'Paper of the Chair', [chair.id])
+  const D = await submit(other, 'Late Paper', [other.id])
+  await advance(); await advance()
+
+  ok(/another program chair/i.test(await chair.fail('POST', `/papers/${C}/reviewers`, { reviewer_id: r1.id })), 'a chair cannot assign reviewers to their own paper')
+  for (const [who, p] of [[chair, A], [chair, B], [cochair, C], [chair, D]])
+    for (const r of [r1, r2]) await who.post(`/papers/${p}/reviewers`, { reviewer_id: r.id })
+  const review = (r, p, rating) => r.put(`/papers/${p}/review`, { summary: 'S', overall_rating: rating, confidence: 3, scores: [{ criterion_no: 1, score: 3 }], submit: true })
+  for (const [r, p, n] of [[r1, A, 6], [r2, A, 2], [r1, B, 5], [r2, B, 5], [r1, C, 4], [r2, C, 5], [r1, D, 4]]) await review(r, p, n)
+
+  const list = await chair.get(`/conferences/${cid}/papers`), row = (l, p) => l.find(x => x.paper_id === p)
+  ok(row(list, A).score_gap === 4 && row(list, B).score_gap === 0 && row(list, D).reviews_submitted === 1 && row(list, D).assigned === 2,
+    '2(b) the paper list shows the score disagreement (6 and 2 give 4) and the completed reviews')
+  ok(row(list, C).own_paper == 1 && row(list, C).avg_score === null && row(list, C).score_gap === null, 'the chair does not see the scores of their own paper')
+  ok(row(await cochair.get(`/conferences/${cid}/papers`), C).score_gap === 1, 'the co-chair does')
+  const ownForum = await chair.get(`/papers/${C}/forum`)
+  ok(!ownForum.viewer.is_chair && ownForum.reviews.length === 0 && ownForum.chair === null, 'forum: the chair opens their own paper as an author, without reviews or reviewer names')
+  for (const p of ['full', 'reviewers', 'discussion', 'suggestions'])
+    if ((await call('GET', `/papers/${C}/${p}`, chair.token)).status !== 403) throw new Error(`FAILED: /papers/{own}/${p} is open to its chair-author`)
+  ok(true, 'reviewer names, discussion and suggestions of their own paper are refused too')
+
+  await advance(); await advance()
+  await chair.post(`/papers/${A}/reviewers`, { reviewer_id: r3.id })
+  ok((await r3.get(`/papers/${A}/forum`)).my_review.can_edit, '2(b) an additional reviewer is added in the discussion phase and gets an open review form')
+  ok(Number((await review(r3, A, 4)).avg_score) === 4 && (await chair.get(`/papers/${A}/reviewers`)).at(-1).review_status === 'submitted', 'their review counts towards the average')
+  await advance()
+
+  const accept = (type = 'oral') => ({ decision: 'accept', presentation_type: type })
+  ok(/every assigned review/i.test(await chair.fail('POST', `/papers/${D}/decision`, accept())), '2(c) trigger paper_decision_check refuses a decision while a review is missing')
+  await chair.del(`/papers/${D}/reviewers/${r2.id}`)
+  await chair.post(`/papers/${D}/decision`, accept('poster'))
+  ok(true, 'after the missing reviewer is removed the paper can be decided')
+  ok(/another program chair/i.test(await chair.fail('POST', `/papers/${C}/decision`, accept())), '2(c) a chair cannot decide on their own paper')
+  await cochair.post(`/papers/${C}/decision`, accept())
+  ok(row(await chair.get(`/conferences/${cid}/papers`), C).status === 'submitted', 'the co-chair decides; the chair-author does not see it before the release')
+  for (const p of [A, B]) await chair.post(`/papers/${p}/decision`, accept())
+  await advance()
+
+  const slot = { session_type: 'oral', session_date: day(VENUE_DAY + 1), start_time: '10:00', end_time: '11:00' }
+  const { session_id: s1 } = await chair.post(`/conferences/${cid}/sessions`, { ...slot, title: 'Session One', building_code: 'EA', room_no: '409' })
+  const { session_id: s2 } = await chair.post(`/conferences/${cid}/sessions`, { ...slot, title: 'Session Two', building_code: 'EB', room_no: '204', start_time: '10:30', end_time: '11:30' })
+  ok((await chair.put(`/papers/${A}/session`, { session_id: s1 })).warnings.length === 0, 'placing a first paper gives no warning')
+  const warned = await chair.put(`/papers/${B}/session`, { session_id: s2 })
+  ok(warned.warnings.length === 1 && warned.warnings[0].includes(author.name), '2(e) the chair is warned that an author has papers in two parallel sessions')
+  ok((await chair.get(`/conferences/${cid}/program`)).warnings.length === 1, 'the warning stays on the Program page')
+  await chair.put(`/papers/${D}/session`, { session_id: s1 })
+  for (const [who, p] of [[author, A], [author, B], [chair, C]]) {
+    const f = new FormData(); f.set('file', pdf('final'), 'final.pdf'); await who.upload(`/papers/${p}/versions`, f)
+  }
+  ok((await call('GET', `/public/venues/${cid}/program`)).status === 404, 'guests cannot read the program before it is published')
+  ok((await chair.get(`/conferences/${cid}/overview`)).missing_camera_ready === 1, 'the chair sees that one camera-ready version is missing')
+  ok((await advance()).removed_papers === 1, '2(d) trigger conference_drop_unfinished removes the paper without a camera-ready version')
+  const inProgram = (await author.get(`/conferences/${cid}/program`)).sessions.flatMap(s => s.papers).map(p => p.paper_id)
+  ok(inProgram.includes(A) && inProgram.includes(B) && !inProgram.includes(D), 'it is no longer in the program')
+  const late = (await other.get(`/papers/${D}/forum`)).paper
+  ok(late.status === 'removed' && late.missed_camera_ready, 'its author sees why')
+
+  const guest = p => call('GET', p, null).then(must)
+  ok((await guest(`/public/venues/${cid}/program`)).length === 2, 'FR3 guests read the published program without logging in')
+  const found = await guest(`/public/papers?conf_id=${cid}&q=Asli`)
+  ok(found.length === 2 && !JSON.stringify(found).includes('@'), 'FR3 guests search the accepted papers by author; no e-mail addresses are shown')
+  ok((await guest(`/public/papers?conf_id=${cid}&q=Late`)).length === 0, 'the removed paper is not in the proceedings')
+
+  const [t] = await admin.get(`/admin/reports/tracks?conf_id=${cid}`)
+  ok(t.submissions === 4 && t.accepted === 4 && Number(t.acceptance_rate) === 100, '3(b) report: submissions and acceptance rate per track')
+  const work = await admin.get(`/admin/reports/reviewers?conf_id=${cid}&sort=assigned`)
+  ok(work.length === 3 && work[0].user_id === r1.id && Number(work[0].assigned) === 4 && Number(work[0].completed) === 4 && work[0].avg_days !== null,
+    '3(b) report: reviewer workload and average completion time')
+  const active = (await admin.get('/admin/reports/authors?year=2030&min_papers=3')).find(x => x.user_id === author.id)
+  ok(active && Number(active.papers) === 3 && Number(active.conferences) === 2, '3(b) report: the most active authors across conferences')
+  ok((await call('GET', '/admin/reports/tracks', chair.token)).status === 403, 'only administrators read the reports')
+
+  const { area_id } = await admin.post('/admin/areas', { name: `Area ${RUN}` })
+  await admin.put(`/admin/areas/${area_id}`, { name: `Renamed ${RUN}` })
+  ok((await guest('/areas')).some(a => a.name === `Renamed ${RUN}`), '3(a) an administrator adds and renames a research area')
+  await admin.del(`/admin/areas/${area_id}`)
+  ok(/in use/i.test(await admin.fail('DELETE', `/admin/areas/${db}`)), '3(a) an unused area can be deleted, one that is in use cannot')
+  await admin.post(`/admin/users/${r3.id}/status`, { account_status: 'suspended' })
+  ok((await call('GET', '/tasks', r3.token)).status === 401, '3(a) a suspended user loses access at once')
+  await admin.post(`/admin/users/${r3.id}/status`, { account_status: 'active' })
+  ok((await call('GET', '/tasks', r3.token)).status === 200, 'and gets it back when reactivated')
 }
 
 main().catch(e => {

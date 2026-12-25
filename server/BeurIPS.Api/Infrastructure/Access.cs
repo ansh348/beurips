@@ -58,18 +58,27 @@ public sealed class Access(Db db)
     public Task<bool> IsPaperAreaChair(int uid, int paperId) =>
         db.Exists("SELECT 1 FROM oversees WHERE paper_id = @paper_id AND area_chair_id = @uid", new { uid, paper_id = paperId });
 
-    /// <summary>The paper, if the user chairs its conference.</summary>
-    public async Task<Row> ChairPaper(int uid, int paperId)
+    /// <summary>The paper, if the user chairs its conference and is not one of its authors: a chair
+    /// never handles their own paper (scheduling an accepted one is the exception, ownAllowed).</summary>
+    public async Task<Row> ChairPaper(int uid, int paperId, bool ownAllowed = false)
     {
         var paper = await Paper(paperId);
         await RequireChair(uid, paper.Int("conf_id"));
+        if (!ownAllowed) await RequireNotAuthor(uid, paperId);
         return paper;
+    }
+
+    public async Task RequireNotAuthor(int uid, int paperId)
+    {
+        if (await IsAuthor(uid, paperId))
+            throw ApiError.Forbidden("You are an author of this paper, so another program chair has to handle it.");
     }
 
     /// <summary>The paper, if the user chairs its conference or is its area chair.</summary>
     public async Task<(Row Paper, bool IsChair)> ChairOrAreaChairPaper(int uid, int paperId)
     {
         var paper = await Paper(paperId);
+        await RequireNotAuthor(uid, paperId);
         if (await IsChair(uid, paper.Int("conf_id"))) return (paper, true);
         if (await IsPaperAreaChair(uid, paperId)) return (paper, false);
         throw ApiError.Forbidden("Only the program chairs and the paper's area chair can see this.");
